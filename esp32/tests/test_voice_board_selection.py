@@ -25,12 +25,14 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SELECTOR = ROOT / "main" / "voice_board_select.cmake"
 PRODUCT_SOURCES = {
+    "GOOUUU": "voice_board_goouuu.c",
     "VOICE_PE": "voice_board.c",
     "RESPEAKER_LITE": "voice_board_respeaker_lite.c",
     "RESPEAKER_XVF3800": "voice_board_xvf3800.c;xvf3800.c",
     "WAVESHARE_154G": "voice_board_waveshare_154g.c",
 }
 PRODUCT_STATUS = {
+    "GOOUUU": "DEVKIT_GPIO27",
     "VOICE_PE": "VOICE_RING",
     "RESPEAKER_LITE": "RESPEAKER_LITE",
     "RESPEAKER_XVF3800": "NONE",

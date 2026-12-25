@@ -29,6 +29,8 @@ session to Muse. The rest depends on the hardware.
 
 | Board | Chip | Display | Flash / PSRAM | Reference | Product page |
 |---|---|---|---|---|---|
+| **[GOOUUU ESP32-S3-CAM (N16R8)](goouuu-esp32-s3-cam.md)** | ESP32-S3 | OV2640 camera (capture not yet integrated) | 16 MB / 8 MB | CH340 USB-UART; BOOT on GPIO0 | [V1.5 guide](https://www.phippselectronics.com/support/esp32-s3-cam-ov2640-2mp-wifi-camera-development-board-users-guide/?seq_no=2) |
+| **Generic 30-pin ESP32 DevKit** | ESP32-D0WD-V3 | None (onboard single-colour LED unused) | 4 MB / none | CP210x USB-UART; BOOT on GPIO0 | â€” |
 | **ESP32-C5 DevKitC-1** | ESP32-C5 | None (RGB status light) | 8 MB / 8 MB | [Espressif docs](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32c5/esp32-c5-devkitc-1/index.html) | [DigiKey](https://www.digikey.com/en/products/result?keywords=ESP32-C5-DevKitC-1) |
 | **ESP32-C6 devkit without PSRAM** | ESP32-C6 | None (RGB status light) | 8 MB or more / none | [Espressif docs](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32c6/esp32-c6-devkitc-1/user_guide.html) | — |
 | **Espressif ESP32-S3-DevKitC-1 (N8R8)** | ESP32-S3 | None (RGB status light) | 8 MB / 8 MB | [Espressif docs](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/user_guide_v1.1.html) | — |
@@ -1071,6 +1073,7 @@ board's overlays, in order:
 
 | Board | Target | Overlays after `sdkconfig.defaults` | Build |
 |---|---|---|---|
+| [GOOUUU ESP32-S3-CAM (N16R8)](goouuu-esp32-s3-cam.md) | `esp32s3` | [`devices/sdkconfig.goouuu-esp32-s3-cam`](sdkconfig.goouuu-esp32-s3-cam) | `tools/board.sh goouuu-esp32-s3-cam build` |
 | ESP32-C5 DevKitC-1 | `esp32c5` | none | `idf.py build` |
 | ESP32-C6 devkit without PSRAM | `esp32c6` | [`devices/sdkconfig.c6-nopsram`](sdkconfig.c6-nopsram) | `tools/board.sh c6-nopsram build` |
 | ESP32-S3-DevKitC-1 | `esp32s3` | [`devices/sdkconfig.espressif-s3-devkitc-1`](sdkconfig.espressif-s3-devkitc-1) | `tools/board.sh espressif-s3-devkitc-1 build` |

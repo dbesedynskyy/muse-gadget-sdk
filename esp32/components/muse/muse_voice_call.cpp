@@ -1117,7 +1117,19 @@ static void on_line(void *ctx, const char *line, size_t len)
     default:
         break;
     }
-    take(muse_vc_call_event(&s_call, &ev, now));
+    uint32_t call_acts = muse_vc_call_event(&s_call, &ev, now);
+    if (call_acts & MUSE_VC_ACT_READY) {
+        const char *target_thread = CONFIG_MUSE_VOICE_CALL_THREAD_ID;
+        if (target_thread[0] && strcmp(s_call.thread_id, target_thread) != 0) {
+            ESP_LOGE(TAG, "call %s thread mismatch: expected %s, received %s", s_call.call_id, target_thread,
+                     s_call.thread_id[0] ? s_call.thread_id : "none");
+            call_acts = muse_vc_call_hang_up(&s_call, MUSE_VC_END_FAILED, now);
+        } else {
+            ESP_LOGI(TAG, "call %s admitted to thread %s", s_call.call_id,
+                     s_call.thread_id[0] ? s_call.thread_id : "primary");
+        }
+    }
+    take(call_acts);
     /* The lifecycle validates first (a turn with a bad or conflicting
      * identity fails the call): the gate only hears what it accepted. */
     if (s_ptt && before && s_call.state == MUSE_VC_LIVE) {
@@ -1285,7 +1297,8 @@ static bool begin_call(uint32_t gen)
     muse_vc_uuid(rnd, id);
     char admission[MUSE_VC_ADMISSION_MAX];
     const char *device = muse_voice_call_device_id();
-    if (!muse_vc_admission(id, device ? device : "", GREETING, SCREEN, admission, sizeof(admission)) ||
+    if (!muse_vc_admission(id, device ? device : "", CONFIG_MUSE_VOICE_CALL_THREAD_ID, GREETING, SCREEN, admission,
+                           sizeof(admission)) ||
         strlcat(admission, MUSE_VC_CAPABILITY_OFFER, sizeof(admission)) >= sizeof(admission)) {
         emit(MUSE_VOICE_CALL_EV_ENDED, "CALL FAILED");
         return true;

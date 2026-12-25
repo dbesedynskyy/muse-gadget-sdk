@@ -87,6 +87,16 @@ menu "ESP32 Device SDK"
             transport, and token configuration through other paths are
             unchanged.
 
+    config MUSE_VOICE_CALL_THREAD_ID
+        string "Conversation thread ID for voice calls (empty uses default chat)"
+        default ""
+        help
+            Optional Muse conversation thread ID to include in voice call
+            admission records. Set this in the local build sdkconfig to keep
+            gadget voice calls in a dedicated conversation. This targets
+            voice calls only; other session types may not support thread
+            targeting. Keep the ID at or below 96 bytes.
+
     config HOMEHUB_WIFI_MIN_MODEM
         bool "Wi-Fi minimum modem power saving at startup"
         default n
@@ -700,6 +710,10 @@ menu "ESP32 Device SDK"
             bool "Waveshare ESP32-S3-Touch-LCD-3.5 ST7796 display (status bars)"
             depends on IDF_TARGET_ESP32S3 && SPIRAM
 
+        config HOMEHUB_LED_BACKEND_GOOUUU_ST7796
+            bool "GOOUUU ESP32-S3-CAM with LCDWiki MSP3526 face display"
+            depends on IDF_TARGET_ESP32S3 && SPIRAM && HOMEHUB_VOICE_BOARD_GOOUUU
+
         config HOMEHUB_LED_BACKEND_RETERMINAL_UC8179
             bool "reTerminal E1001 7.5 inch UC8179 e-paper (status screen)"
             depends on IDF_TARGET_ESP32S3 && SPIRAM
@@ -799,6 +813,7 @@ menu "ESP32 Device SDK"
         default y if HOMEHUB_LED_BACKEND_CYD_ILI9341
         default y if HOMEHUB_LED_BACKEND_SENSECAP_ST7701
         default y if HOMEHUB_LED_BACKEND_WAVESHARE_S3_ST7796
+        default y if HOMEHUB_LED_BACKEND_GOOUUU_ST7796
         default y if HOMEHUB_LED_BACKEND_RETERMINAL_UC8179
         default y if HOMEHUB_LED_BACKEND_RETERMINAL_SPECTRA6
         default y if HOMEHUB_LED_BACKEND_RETERMINAL_IT8951
@@ -852,6 +867,15 @@ menu "ESP32 Device SDK"
         config HOMEHUB_VOICE_BOARD_RESPEAKER_XVF3800
             bool "Seeed reSpeaker XVF3800 with XIAO ESP32-S3 (experimental)"
             depends on IDF_TARGET_ESP32S3
+
+        config HOMEHUB_VOICE_BOARD_GOOUUU
+            bool "GOOUUU ESP32-S3-CAM with hands-free Hey Muse"
+            depends on IDF_TARGET_ESP32S3 && !MUSE_ENABLED
+            select MUSE_REALTIME_VOICE
+            help
+                INMP441 and NS4168 on shared I2S clocks. Enable local detection
+                with wake.on over serial. Say Hey Muse to start a Wi-Fi call.
+                Tap BOOT during a call to hang up.
 
         config HOMEHUB_VOICE_BOARD_WAVESHARE_154G
             bool "Waveshare ESP32-S3-ePaper-1.54G"

@@ -24,7 +24,7 @@
 # when they are part of the build.
 set(srcs)
 set(includes)
-if(CONFIG_MUSE_WAKEWORD_ENABLE)
+if(CONFIG_MUSE_WAKEWORD_ENABLE OR CONFIG_HOMEHUB_VOICE_BOARD_GOOUUU)
     list(APPEND srcs "muse_wakeword_core.c" "ww_detector.c" "ww_frontend.c" "ww_runner_espnn.cpp")
     # Not EMBED_FILES: its generated asm has no alignment directive,
     # and ExecuTorch Program::load requires aligned program data.
@@ -45,7 +45,7 @@ idf_component_register(
     INCLUDE_DIRS ${includes}
     PRIV_REQUIRES esp_timer
 )
-if(NOT CONFIG_MUSE_WAKEWORD_ENABLE)
+if(NOT CONFIG_MUSE_WAKEWORD_ENABLE AND NOT CONFIG_HOMEHUB_VOICE_BOARD_GOOUUU)
     return()
 endif()
 

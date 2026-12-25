@@ -20,6 +20,9 @@
 #
 #   devkit     ESP32-C5 DevKitC-1 (status LED, no display)
 #   ideaspark  ideaspark ESP32 with a 1.9 inch ST7789 display
+#   esp32-devkit Generic 30-pin classic ESP32 DevKit (4 MB, no PSRAM)
+#   goouuu-esp32-s3-cam
+#              GOOUUU ESP32-S3-CAM (N16R8), OV2640, microSD
 #   c3-oled-042
 #              ESP32-C3 with a 0.42 inch 72x40 OLED status screen
 #   m5stack-corematrix
@@ -90,6 +93,23 @@ case "$BOARD" in
     DEFAULTS="$DEFAULTS;devices/sdkconfig.$BOARD"
     # CH340 bridge. The SenseCAP Indicator's RP2040 shows up as a usbmodem, not here.
     PORTS="/dev/cu.usbserial-* /dev/cu.wchusbserial* /dev/ttyUSB*"
+    ;;
+  esp32-devkit)
+    TARGET=esp32
+    DEFAULTS="$DEFAULTS;devices/sdkconfig.esp32-devkit"
+    # CP210x USB-UART bridge. Build with this helper; flash from Windows.
+    PORTS="/dev/ttyUSB*"
+    ;;
+  goouuu-esp32-s3-cam)
+    TARGET=esp32s3
+    DEFAULTS="$DEFAULTS;devices/sdkconfig.goouuu-esp32-s3-cam"
+    # Optional per-user settings such as a private voice-call thread ID.
+    LOCAL_OVERLAY="devices/sdkconfig.goouuu-esp32-s3-cam.local"
+    if [ -f "$PROJECT/$LOCAL_OVERLAY" ]; then
+      DEFAULTS="$DEFAULTS;$LOCAL_OVERLAY"
+    fi
+    # Native USB Serial/JTAG. Pass a bridge port explicitly when needed.
+    PORTS="/dev/cu.usbmodem* /dev/ttyACM*"
     ;;
   c3-oled-042)
     TARGET=esp32c3

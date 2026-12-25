@@ -231,6 +231,9 @@ void muse_vc_gate_playout(muse_vc_gate_t *g, const int16_t *pcm, size_t n, int64
 /* Playback was dropped (barge-in): only the tail of what already sounded remains. */
 void muse_vc_gate_flush(muse_vc_gate_t *g, int64_t now_us);
 bool muse_vc_gate_mic_open(const muse_vc_gate_t *g, int64_t now_us);
+/* True while scheduled speaker audio (including its settle tail) is audible,
+ * independently of whether full duplex keeps the mic open. */
+bool muse_vc_gate_playback_active(const muse_vc_gate_t *g, int64_t now_us);
 
 /* ---- Push-to-talk reply gate ----
  *
@@ -485,11 +488,12 @@ uint32_t muse_vc_call_lost(muse_vc_call_t *c, int64_t now_us);
 /* Deadlines, and the next step of an ending call. */
 uint32_t muse_vc_call_poll(muse_vc_call_t *c, int64_t now_us);
 
-/* The admission record line (newline-terminated). device_id may be empty. It
+/* The admission record line (newline-terminated). device_id and thread_id may be empty. It
  * names no device class: the wearable one drops speech Muse takes as not
  * addressed to it, such as a call's opening sentences (#344). Without a
  * screen it adds "screen":false; with one it leaves the key out. */
-bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap);
+bool muse_vc_admission(const char *call_id, const char *device_id, const char *thread_id, bool greeting, bool screen,
+                       char *out, size_t cap);
 /* The capability offer that follows the admission record: the gadget ends the
  * call on a session_control stop (it drains playback, then sends end-call), so
  * Muse may end a call that way when the caller says goodbye, instead of a

@@ -17,7 +17,7 @@
 # pull the ExecuTorch registry component only into builds with the feature.
 config MUSE_WAKEWORD_EXECUTORCH
     string
-    default "y" if MUSE_WAKEWORD_ENABLE
+    default "y" if MUSE_WAKEWORD_ENABLE || HOMEHUB_VOICE_BOARD_GOOUUU
     default "n"
 
 menu "Muse wake word"

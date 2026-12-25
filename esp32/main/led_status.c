@@ -57,7 +57,7 @@
 #include "driver/spi_master.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_ili9341.h"
-#elif CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_S3_ST7796
+#elif CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_S3_ST7796 || CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796
 #include "driver/i2c_master.h"
 #include "driver/spi_master.h"
 #include "esp_lcd_panel_io.h"
@@ -248,6 +248,25 @@ _Static_assert((OLED_LINES - 1) * OLED_LINE_H + PIXEL_FONT_HEIGHT <= OLED_HEIGHT
 #define LCD_ANIM_SCALE   2
 #define LCD_DOT_MARGIN   4
 #define LCD_BUF_CAPS     MALLOC_CAP_DMA
+#elif CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796
+// GOOUUU ESP32-S3-CAM with LCDWiki MSP3526: landscape ST7796U over SPI.
+// CS is tied low and reset is driven from GPIO19; this is the only SPI
+// device. The module's default LED pull-up leaves the backlight on.
+#define LCD_NAME         "GOOUUU LCDWiki MSP3526 ST7796"
+#define LCD_HOST         SPI3_HOST
+#define LCD_PIN_SCLK     41
+#define LCD_PIN_MOSI     42
+#define LCD_PIN_DC       14
+#define LCD_PIN_RST      19
+#define LCD_PIN_BL       (-1)   /* module keeps its backlight on when LED is open */
+#define LCD_PCLK_HZ      (20 * 1000 * 1000) /* SPI pixel data is the animation limit */
+#define LCD_H_RES        480
+#define LCD_V_RES        320
+#define LCD_X_GAP        0
+#define LCD_BAR_ROWS     8
+#define LCD_ANIM_SCALE   5
+#define LCD_DOT_MARGIN   10
+#define LCD_BUF_CAPS     MALLOC_CAP_DMA
 #elif CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_S3_ST7796
 // Waveshare ESP32-S3-Touch-LCD-3.5: a 320x480 ST7796 IPS panel on SPI3, no
 // status LED. The panel's chip select and reset sit on a TCA9554 I/O
@@ -293,8 +312,14 @@ _Static_assert((OLED_LINES - 1) * OLED_LINE_H + PIXEL_FONT_HEIGHT <= OLED_HEIGHT
 #define LCD_ANIM_Y       ((LCD_V_RES - HAPPY_ANIM_HEIGHT * LCD_ANIM_SCALE) / 2)
 // Cell rows expanded and sent per panel write.
 #define LCD_ANIM_STRIPE_CELLS 8
+#if CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796
+// The procedural face needs only a narrow full-width stripe. Keep this DMA
+// buffer small to leave internal RAM available for TLS/AES during calls.
+#define LCD_ANIM_BUF_PIXELS (LCD_H_RES * 8)
+#else
 #define LCD_ANIM_BUF_PIXELS \
     (HAPPY_ANIM_WIDTH * LCD_ANIM_SCALE * LCD_ANIM_STRIPE_CELLS * LCD_ANIM_SCALE)
+#endif
 // Connected dot: a 4x4-cell circle drawn in the animation's pixel size.
 #define LCD_DOT_CELLS    4
 #define LCD_DOT_SIZE     (LCD_DOT_CELLS * LCD_ANIM_SCALE)
@@ -314,8 +339,10 @@ _Static_assert((OLED_LINES - 1) * OLED_LINE_H + PIXEL_FONT_HEIGHT <= OLED_HEIGHT
 #define LCD_TITLE_ROWS   (PIXEL_FONT_HEIGHT * LCD_TITLE_MAX_SCALE)
 #define LCD_TITLE_Y      (LCD_ANIM_Y - LCD_TITLE_ROWS - LCD_TITLE_GAP)
 // Neither the title nor the dot redraws the other, so they must not overlap.
+#if !CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796
 _Static_assert(LCD_TITLE_Y >= LCD_BAR_ROWS && LCD_TITLE_Y >= LCD_DOT_Y + LCD_DOT_SIZE,
                "title overlaps the top status bar or the connected dot");
+#endif
 // Rows rendered per panel write; must fit s_bar_buf.
 #define LCD_TITLE_STRIPE_ROWS 8
 // Full-width rows that fit s_anim_buf.
@@ -778,7 +805,7 @@ static bool s_image_mode = false;
 static const uint8_t s_dot_rows[LCD_DOT_CELLS] = {0x6, 0xf, 0xf, 0x6};
 
 #if CONFIG_HOMEHUB_LED_BACKEND_IDEASPARK_ST7789 || CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_C6_ST7789 || CONFIG_HOMEHUB_LED_BACKEND_CYD_ILI9341 \
-    || CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_S3_ST7796
+    || CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_S3_ST7796 || CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796
 static SemaphoreHandle_t s_draw_done = NULL;
 
 static bool lcd_draw_done(esp_lcd_panel_io_handle_t io,
@@ -907,7 +934,9 @@ static void led_hw_set_color(rgb_t c) {
 static void led_hw_set_connected(void) {
     if (!s_panel || s_dot_drawn) return;
     led_hw_set_color(COLOR_OFF);
+#if !CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796
     lcd_draw_dot(true);
+#endif
 }
 
 // Draw `text` centred in the title area, shrinking the pixel size for long
@@ -955,7 +984,7 @@ static void led_hw_set_title(const char *text) {
 
 // Skipped while an image is shown. s_anim_buf is shared with image drawing, so
 // each stripe is filled and sent under s_lcd_lock.
-static void lcd_draw_anim_frame(const uint8_t *cells) {
+static __attribute__((unused)) void lcd_draw_anim_frame(const uint8_t *cells) {
     const int w = HAPPY_ANIM_WIDTH * LCD_ANIM_SCALE;
     for (int cy = 0; cy < HAPPY_ANIM_HEIGHT; cy += LCD_ANIM_STRIPE_CELLS) {
         int rows = HAPPY_ANIM_HEIGHT - cy;
@@ -983,12 +1012,316 @@ static void lcd_draw_anim_frame(const uint8_t *cells) {
     }
 }
 
+#if CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796
+typedef enum {
+    FACE_NEUTRAL,
+    FACE_ATTENTIVE,
+    FACE_CURIOUS,
+    FACE_SPEAKING,
+    FACE_WORRIED,
+} goouuu_face_mood_t;
+
+static bool face_round_contains(int x, int y, int x0, int y0, int x1, int y1, int radius) {
+    int cx = x < x0 + radius ? x0 + radius : x > x1 - radius ? x1 - radius : x;
+    int cy = y < y0 + radius ? y0 + radius : y > y1 - radius ? y1 - radius : y;
+    int dx = x - cx, dy = y - cy;
+    return dx * dx + dy * dy <= radius * radius;
+}
+
+static void face_put(uint16_t *buf, int y0, int rows, int x, int y, uint16_t color) {
+    if (x >= 0 && x < LCD_H_RES && y >= y0 && y < y0 + rows) {
+        buf[(y - y0) * LCD_H_RES + x] = color;
+    }
+}
+
+static void face_round_rect(uint16_t *buf, int y0, int rows, int x0, int top,
+                            int x1, int bottom, int radius, uint16_t color) {
+    int from = top > y0 ? top : y0;
+    int to = bottom < y0 + rows ? bottom : y0 + rows;
+    for (int y = from; y < to; ++y) {
+        for (int x = x0; x < x1; ++x) {
+            if (face_round_contains(x, y, x0, top, x1, bottom, radius))
+                face_put(buf, y0, rows, x, y, color);
+        }
+    }
+}
+
+static void face_ellipse(uint16_t *buf, int y0, int rows, int cx, int cy,
+                         int rx, int ry, uint16_t color) {
+    if (rx <= 0 || ry <= 0) return;
+    int from = cy - ry > y0 ? cy - ry : y0;
+    int to = cy + ry < y0 + rows ? cy + ry : y0 + rows - 1;
+    int64_t lhs_scale = (int64_t)rx * rx * ry * ry;
+    for (int y = from; y <= to; ++y) {
+        int dy = y - cy;
+        for (int x = cx - rx; x <= cx + rx; ++x) {
+            int dx = x - cx;
+            if ((int64_t)dx * dx * ry * ry + (int64_t)dy * dy * rx * rx <= lhs_scale)
+                face_put(buf, y0, rows, x, y, color);
+        }
+    }
+}
+
+static void face_stroke_curve(uint16_t *buf, int y0, int rows, int cx, int base_y,
+                              int half_w, int bend, int tilt, int thickness, uint16_t color) {
+    for (int i = 0; i <= 48; ++i) {
+        int xoff = -half_w + (2 * half_w * i) / 48;
+        int u = xoff * 100 / half_w;
+        int y = base_y + bend * (10000 - u * u) / 10000 + tilt * u / 100;
+        face_ellipse(buf, y0, rows, cx + xoff, y, thickness, thickness, color);
+    }
+}
+
+// Compact dirty-rectangle drawing helpers. The LCD transfer buffer is tightly
+// packed to the rectangle width so animated features do not resend the full
+// 480-pixel face stripe.
+static void face_tile_put(uint16_t *buf, int x0, int y0, int width, int rows,
+                          int x, int y, uint16_t color) {
+    if (x >= x0 && x < x0 + width && y >= y0 && y < y0 + rows)
+        buf[(y - y0) * width + x - x0] = color;
+}
+
+static void face_tile_ellipse(uint16_t *buf, int x0, int y0, int width, int rows,
+                              int cx, int cy, int rx, int ry, uint16_t color) {
+    if (rx <= 0 || ry <= 0) return;
+    int from = cy - ry > y0 ? cy - ry : y0;
+    int to = cy + ry < y0 + rows ? cy + ry : y0 + rows - 1;
+    int left = cx - rx > x0 ? cx - rx : x0;
+    int right = cx + rx < x0 + width ? cx + rx : x0 + width - 1;
+    int64_t scale = (int64_t)rx * rx * ry * ry;
+    for (int y = from; y <= to; ++y) {
+        int dy = y - cy;
+        for (int x = left; x <= right; ++x) {
+            int dx = x - cx;
+            if ((int64_t)dx * dx * ry * ry + (int64_t)dy * dy * rx * rx <= scale)
+                face_tile_put(buf, x0, y0, width, rows, x, y, color);
+        }
+    }
+}
+
+static void face_tile_curve(uint16_t *buf, int x0, int y0, int width, int rows,
+                            int cx, int base_y, int half_w, int bend, int tilt,
+                            int thickness, uint16_t color) {
+    for (int i = 0; i <= 48; ++i) {
+        int xoff = -half_w + (2 * half_w * i) / 48;
+        int u = xoff * 100 / half_w;
+        int y = base_y + bend * (10000 - u * u) / 10000 + tilt * u / 100;
+        face_tile_ellipse(buf, x0, y0, width, rows, cx + xoff, y,
+                          thickness, thickness, color);
+    }
+}
+
+static void lcd_draw_goouuu_eye_tile(int cx, int eye_ry, int gaze, int brow_base,
+                                      int brow_bend, int tilt, uint16_t plate_px,
+                                      uint16_t mint_px, uint16_t white_px,
+                                      uint16_t outer_px, uint16_t inner_px,
+                                      uint16_t pupil_px) {
+    const int x0 = cx - 66, x1 = cx + 66;
+    const int y_top = 82, y_bottom = 212;
+    const int width = x1 - x0;
+    const int rows_per_draw = 16;
+    for (int y0 = y_top; y0 < y_bottom; y0 += rows_per_draw) {
+        int rows = y_bottom - y0;
+        if (rows > rows_per_draw) rows = rows_per_draw;
+        for (int i = 0; i < width * rows; ++i) s_anim_buf[i] = plate_px;
+        face_tile_curve(s_anim_buf, x0, y0, width, rows, cx, brow_base, 42,
+                        brow_bend, tilt * 2, 2, mint_px);
+        face_tile_ellipse(s_anim_buf, x0, y0, width, rows, cx, 145,
+                          52, eye_ry + 3, mint_px);
+        if (eye_ry >= 3) {
+            face_tile_ellipse(s_anim_buf, x0, y0, width, rows, cx, 145,
+                              48, eye_ry, white_px);
+            int ix = cx + gaze, iy = 153;
+            int iris_ry = eye_ry > 14 ? eye_ry * 68 / 100 : 7;
+            face_tile_ellipse(s_anim_buf, x0, y0, width, rows, ix, iy, 28, iris_ry, outer_px);
+            face_tile_ellipse(s_anim_buf, x0, y0, width, rows, ix, iy,
+                              20, iris_ry * 72 / 100, inner_px);
+            face_tile_ellipse(s_anim_buf, x0, y0, width, rows, ix, iy + 2,
+                              12, iris_ry * 58 / 100, pupil_px);
+            face_tile_ellipse(s_anim_buf, x0, y0, width, rows, ix - 8, iy - 10,
+                              6, 6, white_px);
+            face_tile_ellipse(s_anim_buf, x0, y0, width, rows, ix + 8, iy + 8,
+                              3, 3, mint_px);
+        } else {
+            face_tile_curve(s_anim_buf, x0, y0, width, rows, cx, 145, 46,
+                            0, 0, 3, mint_px);
+        }
+        xSemaphoreTake(s_lcd_lock, portMAX_DELAY);
+        if (!s_image_mode) lcd_draw(x0, y0, x1, y0 + rows, s_anim_buf);
+        xSemaphoreGive(s_lcd_lock);
+    }
+}
+
+static void lcd_draw_goouuu_mouth_tile(goouuu_face_mood_t mood, int64_t now_ms,
+                                        uint16_t plate_px, uint16_t mint_px) {
+    const int x0 = 192, x1 = 288, y_top = 218, y_bottom = 280;
+    const int width = x1 - x0, rows_per_draw = 16;
+    for (int y0 = y_top; y0 < y_bottom; y0 += rows_per_draw) {
+        int rows = y_bottom - y0;
+        if (rows > rows_per_draw) rows = rows_per_draw;
+        for (int i = 0; i < width * rows; ++i) s_anim_buf[i] = plate_px;
+        if (mood == FACE_SPEAKING) {
+            int mouth_h = 12 + (int)(4.0f * sinf((float)now_ms * 0.009f));
+            face_tile_ellipse(s_anim_buf, x0, y0, width, rows, 240, 248,
+                              28, mouth_h, mint_px);
+            if (mouth_h > 7)
+                face_tile_ellipse(s_anim_buf, x0, y0, width, rows, 240, 247,
+                                  18, mouth_h - 4, plate_px);
+        } else if (mood == FACE_CURIOUS) {
+            face_tile_ellipse(s_anim_buf, x0, y0, width, rows, 240, 248, 18, 14, mint_px);
+            face_tile_ellipse(s_anim_buf, x0, y0, width, rows, 240, 248, 11, 9, plate_px);
+        } else if (mood == FACE_WORRIED) {
+            face_tile_curve(s_anim_buf, x0, y0, width, rows, 240, 256, 30, -10, 0, 3, mint_px);
+        } else if (mood == FACE_ATTENTIVE) {
+            face_tile_curve(s_anim_buf, x0, y0, width, rows, 240, 252, 18, 0, 0, 3, mint_px);
+        } else {
+            face_tile_curve(s_anim_buf, x0, y0, width, rows, 240, 238, 30, 11, 0, 3, mint_px);
+        }
+        xSemaphoreTake(s_lcd_lock, portMAX_DELAY);
+        if (!s_image_mode) lcd_draw(x0, y0, x1, y0 + rows, s_anim_buf);
+        xSemaphoreGive(s_lcd_lock);
+    }
+}
+
+static void lcd_draw_goouuu_partial_face(goouuu_face_mood_t mood, int open,
+                                          int gaze, int64_t now_ms,
+                                          uint16_t plate_px, uint16_t mint_px,
+                                          uint16_t white_px, uint16_t outer_px,
+                                          uint16_t inner_px, uint16_t pupil_px) {
+    for (int eye = 0; eye < 2; ++eye) {
+        int tilt = mood == FACE_WORRIED ? (eye ? 1 : -1) : 0;
+        int brow_base = mood == FACE_WORRIED ? 96 + tilt * 8 : 96;
+        int brow_bend = mood == FACE_ATTENTIVE ? 4 : -7;
+        if (mood == FACE_WORRIED) brow_bend = eye ? -5 : 5;
+        lcd_draw_goouuu_eye_tile(eye ? 330 : 150, 50 * open / 100, gaze,
+                                 brow_base, brow_bend, tilt, plate_px, mint_px,
+                                 white_px, outer_px, inner_px, pupil_px);
+    }
+    lcd_draw_goouuu_mouth_tile(mood, now_ms, plate_px, mint_px);
+}
+
+static void lcd_draw_goouuu_face(led_state_t state, led_voice_t voice, int64_t now_ms) {
+    static bool first_frame_logged = false;
+    static const rgb_t plate_glow = {2, 32, 28};
+    static const rgb_t plate_edge = {5, 65, 55};
+    static const rgb_t plate = {2, 9, 9};
+    static const rgb_t mint = {115, 230, 207};
+    static const rgb_t sclera = {232, 249, 242};
+    static const rgb_t iris_outer = {34, 184, 83};
+    static const rgb_t iris_inner = {13, 117, 51};
+    static const rgb_t pupil = {1, 43, 24};
+    const uint16_t glow_px = lcd_px(plate_glow), edge_px = lcd_px(plate_edge);
+    const uint16_t plate_px = lcd_px(plate), mint_px = lcd_px(mint);
+    const uint16_t white_px = lcd_px(sclera), outer_px = lcd_px(iris_outer);
+    const uint16_t inner_px = lcd_px(iris_inner), pupil_px = lcd_px(pupil);
+
+    goouuu_face_mood_t mood = FACE_NEUTRAL;
+    if (voice == LED_VOICE_LISTENING) mood = FACE_ATTENTIVE;
+    else if (voice == LED_VOICE_THINKING || voice == LED_VOICE_TRANSCRIBING ||
+             voice == LED_VOICE_BUFFERING || state == LED_STATE_WIFI_CONNECTING ||
+             state == LED_STATE_BLE_ADVERTISING) mood = FACE_CURIOUS;
+    else if (voice == LED_VOICE_SPEAKING) mood = FACE_SPEAKING;
+    else if (voice == LED_VOICE_ERROR || state == LED_STATE_ERROR ||
+             state == LED_STATE_DEVICE_REJECTED || state == LED_STATE_ATTESTATION_FAILED ||
+             state == LED_STATE_VM_PROOF_MISMATCH) mood = FACE_WORRIED;
+
+    int open = mood == FACE_ATTENTIVE ? 84 : mood == FACE_WORRIED ? 78 : 100;
+    // Drive expression from elapsed time, not frame count: SPI transfer time
+    // varies with bus load, so frame-count animation makes blinks drag out.
+    int gaze = (int)(8.0f * sinf((float)now_ms * 0.0017f));
+    int blink_ms = (int)(now_ms % 4200);
+    int blink_scale = 100;
+    if (blink_ms < 90) blink_scale = 100 - blink_ms * 100 / 90;
+    else if (blink_ms < 140) blink_scale = 0;
+    else if (blink_ms < 230) blink_scale = (blink_ms - 140) * 100 / 90;
+    open = open * blink_scale / 100;
+
+    if (first_frame_logged) {
+        lcd_draw_goouuu_partial_face(mood, open, gaze, now_ms, plate_px, mint_px,
+                                     white_px, outer_px, inner_px, pupil_px);
+        return;
+    }
+
+    const int face_top = 20, face_bottom = 300;
+    const int stripe_rows = LCD_ANIM_BUF_PIXELS / LCD_H_RES;
+    for (int y0 = 8; y0 < 312; y0 += stripe_rows) {
+        int rows = 312 - y0;
+        if (rows > stripe_rows) rows = stripe_rows;
+        memset(s_anim_buf, 0, rows * LCD_H_RES * sizeof(uint16_t));
+        face_round_rect(s_anim_buf, y0, rows, 8, 8, 472, 312, 92, glow_px);
+        face_round_rect(s_anim_buf, y0, rows, 14, 14, 466, 306, 88, edge_px);
+        face_round_rect(s_anim_buf, y0, rows, 20, face_top, 460, face_bottom, 84, plate_px);
+
+        for (int eye = 0; eye < 2; ++eye) {
+            const int ex = eye ? 330 : 150;
+            const int ey = 145;
+            int eye_ry = 50 * open / 100;
+            int tilt = mood == FACE_WORRIED ? (eye ? 1 : -1) : 0;
+            face_ellipse(s_anim_buf, y0, rows, ex, ey, 52, eye_ry + 3, mint_px);
+            face_ellipse(s_anim_buf, y0, rows, ex, ey, 48, eye_ry, white_px);
+            int ix = ex + gaze;
+            int iy = ey + 8;
+            int iris_ry = eye_ry > 14 ? (eye_ry * 68 / 100) : 7;
+            face_ellipse(s_anim_buf, y0, rows, ix, iy, 28, iris_ry, outer_px);
+            face_ellipse(s_anim_buf, y0, rows, ix, iy, 20, iris_ry * 72 / 100, inner_px);
+            face_ellipse(s_anim_buf, y0, rows, ix, iy + 2, 12, iris_ry * 58 / 100, pupil_px);
+            face_ellipse(s_anim_buf, y0, rows, ix - 8, iy - 10, 6, 6, white_px);
+            face_ellipse(s_anim_buf, y0, rows, ix + 8, iy + 8, 3, 3, mint_px);
+
+            int brow_base = mood == FACE_WORRIED ? 96 + tilt * 8 : 96;
+            int brow_bend = mood == FACE_ATTENTIVE ? 4 : -7;
+            if (mood == FACE_WORRIED) brow_bend = eye ? -5 : 5;
+            face_stroke_curve(s_anim_buf, y0, rows, ex, brow_base, 42,
+                              brow_bend, tilt * 2, 2, mint_px);
+        }
+
+        if (mood == FACE_SPEAKING) {
+            int mouth_h = 12 + (int)(4.0f * sinf((float)now_ms * 0.009f));
+            face_ellipse(s_anim_buf, y0, rows, 240, 248, 28, mouth_h, mint_px);
+            if (mouth_h > 7) face_ellipse(s_anim_buf, y0, rows, 240, 247, 18, mouth_h - 4, plate_px);
+        } else if (mood == FACE_CURIOUS) {
+            face_ellipse(s_anim_buf, y0, rows, 240, 248, 18, 14, mint_px);
+            face_ellipse(s_anim_buf, y0, rows, 240, 248, 11, 9, plate_px);
+        } else if (mood == FACE_WORRIED) {
+            face_stroke_curve(s_anim_buf, y0, rows, 240, 256, 30, -10, 0, 3, mint_px);
+        } else if (mood == FACE_ATTENTIVE) {
+            face_stroke_curve(s_anim_buf, y0, rows, 240, 252, 18, 0, 0, 3, mint_px);
+        } else {
+            face_stroke_curve(s_anim_buf, y0, rows, 240, 238, 30, 11, 0, 3, mint_px);
+        }
+
+        xSemaphoreTake(s_lcd_lock, portMAX_DELAY);
+        if (!s_image_mode) {
+            bool drawn = lcd_draw(0, y0, LCD_H_RES, y0 + rows, s_anim_buf);
+            if (!first_frame_logged) {
+                ESP_LOGI(TAG, "GOOUUU face first frame %s", drawn ? "sent" : "draw failed");
+                first_frame_logged = true;
+            }
+        }
+        xSemaphoreGive(s_lcd_lock);
+    }
+}
+#endif
+
 static void anim_task(void *arg) {
+#if CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796
+    ESP_LOGI(TAG, "GOOUUU face renderer started");
+    for (;;) {
+        while (!s_mutex) vTaskDelay(pdMS_TO_TICKS(1));
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        led_state_t state = s_state;
+        led_voice_t voice = s_voice;
+        xSemaphoreGive(s_mutex);
+        lcd_draw_goouuu_face(state, voice, esp_timer_get_time() / 1000);
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+#else
     TickType_t wake = xTaskGetTickCount();
     for (int frame = 0;; frame = (frame + 1) % HAPPY_ANIM_FRAMES) {
         lcd_draw_anim_frame(happy_anim_frames[frame]);
         xTaskDelayUntil(&wake, pdMS_TO_TICKS(HAPPY_ANIM_FRAME_MS));
     }
+#endif
 }
 
 #if CONFIG_HOMEHUB_LED_BACKEND_IDEASPARK_ST7789 || CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_C6_ST7789 || CONFIG_HOMEHUB_LED_BACKEND_CYD_ILI9341
@@ -1039,6 +1372,98 @@ static esp_err_t lcd_panel_init(void) {
     if (err == ESP_OK) err = esp_lcd_panel_invert_color(s_panel, true);
     if (err == ESP_OK) err = esp_lcd_panel_set_gap(s_panel, LCD_X_GAP, 0);
 #endif
+    return err;
+}
+
+static esp_err_t lcd_panel_on(void) {
+    return esp_lcd_panel_disp_on_off(s_panel, true);
+}
+#elif CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796
+static esp_err_t lcd_panel_init(void) {
+    // LCDWiki's MSP3525/MSP3526 ESP32 demo initialization. The component's
+    // generic ST7796 setup omits this module's scan and power-control values.
+    static const uint8_t f0_unlock_1[] = {0xc3};
+    static const uint8_t f0_unlock_2[] = {0x96};
+    // LCDWiki direction 1: landscape (480x320), BGR order, MV scan.
+    static const uint8_t madctl[] = {0x28};
+    static const uint8_t colmod[] = {0x55};
+    static const uint8_t b4_inversion[] = {0x02};
+    static const uint8_t b7_scan[] = {0xc6};
+    static const uint8_t c0_power[] = {0xc0, 0x00};
+    static const uint8_t c1_power[] = {0x13};
+    static const uint8_t c2_power[] = {0xa7};
+    static const uint8_t c5_vcom[] = {0x21};
+    static const uint8_t e8_drive[] = {0x40, 0x8a, 0x1b, 0x1b, 0x23, 0x0a, 0xac, 0x33};
+    static const uint8_t gamma_pos[] = {
+        0xd2, 0x05, 0x08, 0x06, 0x05, 0x02, 0x2a,
+        0x44, 0x46, 0x39, 0x15, 0x15, 0x2d, 0x32
+    };
+    static const uint8_t gamma_neg[] = {
+        0x96, 0x08, 0x0c, 0x09, 0x09, 0x25, 0x2e,
+        0x43, 0x42, 0x35, 0x11, 0x11, 0x28, 0x2e
+    };
+    static const uint8_t f0_lock_1[] = {0x3c};
+    static const uint8_t f0_lock_2[] = {0x69};
+    static const st7796_lcd_init_cmd_t lcdwiki_init_cmds[] = {
+        {0xf0, f0_unlock_1, sizeof(f0_unlock_1), 0},
+        {0xf0, f0_unlock_2, sizeof(f0_unlock_2), 0},
+        {0x36, madctl, sizeof(madctl), 0},
+        {0x3a, colmod, sizeof(colmod), 0},
+        {0xb4, b4_inversion, sizeof(b4_inversion), 0},
+        {0xb7, b7_scan, sizeof(b7_scan), 0},
+        {0xc0, c0_power, sizeof(c0_power), 0},
+        {0xc1, c1_power, sizeof(c1_power), 0},
+        {0xc2, c2_power, sizeof(c2_power), 0},
+        {0xc5, c5_vcom, sizeof(c5_vcom), 0},
+        {0xe8, e8_drive, sizeof(e8_drive), 0},
+        {0xe0, gamma_pos, sizeof(gamma_pos), 0},
+        {0xe1, gamma_neg, sizeof(gamma_neg), 0},
+        {0xf0, f0_lock_1, sizeof(f0_lock_1), 0},
+        {0xf0, f0_lock_2, sizeof(f0_lock_2), 120},
+    };
+    static const st7796_vendor_config_t vendor_cfg = {
+        .init_cmds = lcdwiki_init_cmds,
+        .init_cmds_size = sizeof(lcdwiki_init_cmds) / sizeof(lcdwiki_init_cmds[0]),
+    };
+
+    // lcd_clear_rows() performs a synchronous SPI DMA draw immediately after
+    // panel init, so its completion callback must have a semaphore to give.
+    s_draw_done = xSemaphoreCreateBinary();
+    if (!s_draw_done) return ESP_ERR_NO_MEM;
+
+    spi_bus_config_t bus_cfg = {
+        .sclk_io_num = LCD_PIN_SCLK,
+        .mosi_io_num = LCD_PIN_MOSI,
+        .miso_io_num = -1,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = LCD_ANIM_BUF_PIXELS * sizeof(uint16_t),
+    };
+    esp_lcd_panel_io_spi_config_t io_cfg = {
+        .cs_gpio_num = -1,
+        .dc_gpio_num = LCD_PIN_DC,
+        .spi_mode = 0,
+        .pclk_hz = LCD_PCLK_HZ,
+        .trans_queue_depth = 4,
+        .on_color_trans_done = lcd_draw_done,
+        .lcd_cmd_bits = 8,
+        .lcd_param_bits = 8,
+    };
+    esp_lcd_panel_dev_config_t panel_cfg = {
+        .reset_gpio_num = LCD_PIN_RST,
+        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR,
+        .bits_per_pixel = 16,
+        .vendor_config = (void *)&vendor_cfg,
+    };
+    esp_lcd_panel_io_handle_t io = NULL;
+    esp_err_t err = spi_bus_initialize(LCD_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
+    if (err == ESP_OK) {
+        err = esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)LCD_HOST, &io_cfg, &io);
+    }
+    if (err == ESP_OK) err = esp_lcd_new_panel_st7796(io, &panel_cfg, &s_panel);
+    if (err == ESP_OK) err = esp_lcd_panel_reset(s_panel);
+    if (err == ESP_OK) err = esp_lcd_panel_init(s_panel);
+    if (err == ESP_OK) err = esp_lcd_panel_invert_color(s_panel, true);
     return err;
 }
 
@@ -1370,15 +1795,20 @@ static bool led_hw_init(void) {
         return false;
     }
 
+#if !CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796
     gpio_config_t bl_cfg = {
         .pin_bit_mask = 1ULL << LCD_PIN_BL,
         .mode = GPIO_MODE_OUTPUT,
     };
     gpio_config(&bl_cfg);
     gpio_set_level(LCD_PIN_BL, 1);
+#endif
 
     // Lower priority than the LED task so status changes are never delayed.
-    xTaskCreate(anim_task, "lcd_anim", 2560, NULL, 1, NULL);
+    if (xTaskCreate(anim_task, "lcd_anim", 3072, NULL, 1, NULL) != pdPASS) {
+        ESP_LOGE(TAG, LCD_NAME " animation task creation failed");
+        return false;
+    }
 
     ESP_LOGI(TAG, "LED status ready: " LCD_NAME " %dx%d display (BL=%d)",
              LCD_H_RES, LCD_V_RES, LCD_PIN_BL);
@@ -1689,6 +2119,12 @@ static __attribute__((unused)) bool led_update_prompt_shown(void) {
 }
 
 bool led_status_init(void) {
+#if CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796
+    // The face animation task is started by display init and reads state as
+    // soon as it runs, so make its mutex available first.
+    s_mutex = xSemaphoreCreateMutex();
+    if (!s_mutex) return false;
+#endif
     if (!led_hw_init()) {
         return false;
     }
@@ -1698,7 +2134,9 @@ bool led_status_init(void) {
 #endif
     muse_local_press_set_shown(led_update_prompt_shown);   // a press confirms an update only once its cue shows
 
+#if !CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796
     s_mutex = xSemaphoreCreateMutex();
+#endif
     if (!s_mutex) return false;
 
     led_hw_set_color(COLOR_ORANGE);
@@ -1819,7 +2257,7 @@ static bool lcd_draw_image_rect(int x, int y, int w, int h, const void *pixels) 
         lcd_clear_rows(0, LCD_V_RES);
     }
 #if CONFIG_HOMEHUB_LED_BACKEND_IDEASPARK_ST7789 || CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_C6_ST7789 || CONFIG_HOMEHUB_LED_BACKEND_CYD_ILI9341 \
-    || CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_S3_ST7796
+    || CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_S3_ST7796 || CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796
     // Already in the panel's format; copied only to reach DMA memory.
     memcpy(s_anim_buf, pixels, (size_t)w * h * sizeof(uint16_t));
 #elif CONFIG_HOMEHUB_LED_BACKEND_SENSECAP_ST7701

@@ -17,6 +17,7 @@
 #include "voice.h"
 
 #include <stdatomic.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +38,19 @@
 #include "voice_board.h"
 #include "voice_muse_chat.h"
 #include "voice_player.h"
+#if CONFIG_HOMEHUB_VOICE_BOARD_GOOUUU
+#if !CONFIG_MUSE_REALTIME_VOICE
+#error "GOOUUU requires live voice. Run build-s3.ps1 to reconfigure the S3 build."
+#endif
+#include "muse_wakeword.h"
+#if CONFIG_MUSE_VOICE_SOFTWARE_AEC
+#include "muse_aec.h"
+#define GOOUUU_CALL_AEC 1
+#endif
+#endif
+#ifndef GOOUUU_CALL_AEC
+#define GOOUUU_CALL_AEC 0
+#endif
 #if CONFIG_MUSE_REALTIME_VOICE
 #include "muse_voice_call.h"
 #include "muse_voice_call_core.h"
@@ -181,13 +195,14 @@ static bool fail(const char *why) {
     return false;
 }
 
-// Play the reply as it arrives. Returns true if a new press interrupted it.
+// Text-only turns supply silent PCM for caption timing.
 static bool reply(void) {
     static int16_t pcm[REPLY_CHUNK];
     char text[96];
     char incomplete[sizeof(text)] = "";
     bool done = false;
     size_t played = 0;
+    bool has_signal = false;
     int64_t t0 = esp_timer_get_time();
     voice_player_begin();
     for (;;) {
@@ -220,6 +235,9 @@ static bool reply(void) {
         // After DONE the reply's audio is all decoded; drain what's left.
         size_t n = muse_hatch_turn_read(pcm, REPLY_CHUNK, done ? 0 : 20);
         if (n) {
+            for (size_t i = 0; !has_signal && i < n; ++i) {
+                has_signal = pcm[i] != 0;
+            }
             voice_player_write(pcm, n);
             played += n;
         } else if (done) {
@@ -235,8 +253,8 @@ static bool reply(void) {
         }
         if (voice_player_started()) led_status_set_voice(LED_VOICE_SPEAKING);
     }
-    ESP_LOGI(TAG, "reply: %.1fs of speech, %.1fs total", (double)played / VOICE_PLAYER_RATE,
-             (esp_timer_get_time() - t0) / 1e6);
+    ESP_LOGI(TAG, "reply: %.1fs of %s, %.1fs total", (double)played / VOICE_PLAYER_RATE,
+             has_signal ? "audio" : "silence", (esp_timer_get_time() - t0) / 1e6);
     if (incomplete[0]) return fail(incomplete);
     led_status_set_voice(LED_VOICE_IDLE);
     return false;
@@ -249,8 +267,8 @@ static bool reply(void) {
 #define CALL_TAIL_US        300000
 #define CALL_END_WAIT_US    (20LL * 1000000)
 
-// Full duplex only where the XMOS confirms echo cancellation; otherwise the
-// mic is shut while Muse is audibly talking.
+// Hardware AEC bypasses the playback gate. Software AEC keeps the gate
+// tracking playback so it can immediately fall back to half duplex.
 static bool call_full_duplex(void) {
 #if CONFIG_MUSE_REALTIME_VOICE_AEC_DUPLEX
     return voice_board_echo_cancelled();
@@ -259,10 +277,132 @@ static bool call_full_duplex(void) {
 #endif
 }
 
-// A realtime call, from a tap until it ends; a press (or the mute switch)
-// hangs up. The mic read paces the loop; the player's own task drains the
-// reply to the speaker.
-static void run_call(void) {
+#if CONFIG_HOMEHUB_VOICE_BOARD_GOOUUU
+static atomic_bool wake_enabled, wake_listening;
+static atomic_uint wake_epoch;
+static atomic_bool call_active;
+#if GOOUUU_CALL_AEC
+static atomic_bool duplex_requested = true;
+static atomic_bool aec_running;
+static atomic_bool aec_seed_ready;
+static atomic_uint aec_seed_ms;
+
+enum { CALL_AEC_FRAME = 512 };
+#define CALL_BARGE_FRAMES \
+    ((CONFIG_MUSE_VOICE_AEC_BARGE_HOLD_MS * VOICE_MIC_RATE + (CALL_AEC_FRAME * 1000 - 1)) / \
+     (CALL_AEC_FRAME * 1000))
+
+typedef struct {
+    int16_t *preroll;
+    unsigned capacity, count, head;
+    size_t above_samples, quiet_samples;
+    bool open;
+} call_barge_gate_t;
+
+static bool call_barge_gate_init(call_barge_gate_t *g)
+{
+    memset(g, 0, sizeof(*g));
+    g->capacity = CALL_BARGE_FRAMES;
+    g->preroll = heap_caps_calloc(g->capacity * CALL_AEC_FRAME, sizeof(int16_t),
+                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return g->preroll != NULL;
+}
+
+static void call_barge_gate_stop(call_barge_gate_t *g)
+{
+    free(g->preroll);
+    memset(g, 0, sizeof(*g));
+}
+
+static bool call_barge_gate_feed(call_barge_gate_t *g, const int16_t *pcm,
+                                 size_t frames, bool playing)
+{
+    if (!playing || !g->preroll || frames != CALL_AEC_FRAME) {
+        g->count = g->head = 0;
+        g->above_samples = g->quiet_samples = 0;
+        g->open = false;
+        muse_voice_call_audio(pcm, frames);
+        return true;
+    }
+    if (g->open) {
+        int64_t energy = 0;
+        for (size_t i = 0; i < frames; ++i) energy += (int32_t)pcm[i] * pcm[i];
+        int64_t threshold_sq = (int64_t)CONFIG_MUSE_VOICE_AEC_BARGE_RMS * CONFIG_MUSE_VOICE_AEC_BARGE_RMS;
+        if (energy >= (int64_t)frames * threshold_sq) g->quiet_samples = 0;
+        else g->quiet_samples += frames;
+        size_t release_samples = (size_t)CONFIG_MUSE_VOICE_AEC_BARGE_HOLD_MS * VOICE_MIC_RATE / 1000;
+        if (g->quiet_samples >= release_samples) {
+            g->open = false;
+            g->above_samples = 0;
+            g->count = g->head = 0;
+        }
+        muse_voice_call_audio(pcm, frames);
+        return true;
+    }
+
+    int16_t *slot = g->preroll + (size_t)g->head * CALL_AEC_FRAME;
+    memcpy(slot, pcm, CALL_AEC_FRAME * sizeof(*pcm));
+    g->head = (g->head + 1) % g->capacity;
+    if (g->count < g->capacity) ++g->count;
+
+    int64_t energy = 0;
+    for (size_t i = 0; i < frames; ++i) energy += (int32_t)pcm[i] * pcm[i];
+    int64_t threshold_sq = (int64_t)CONFIG_MUSE_VOICE_AEC_BARGE_RMS * CONFIG_MUSE_VOICE_AEC_BARGE_RMS;
+    if (energy >= (int64_t)frames * threshold_sq) {
+        g->above_samples += frames;
+        g->quiet_samples = 0;
+    } else {
+        g->above_samples = 0;
+        g->quiet_samples += frames;
+    }
+
+    size_t hold_samples = (size_t)CONFIG_MUSE_VOICE_AEC_BARGE_HOLD_MS * VOICE_MIC_RATE / 1000;
+    if (g->above_samples < hold_samples) return true;
+
+    g->open = true;
+    ESP_LOGI(TAG, "barge-in gate opened after %d ms cleaned speech",
+             CONFIG_MUSE_VOICE_AEC_BARGE_HOLD_MS);
+    unsigned oldest = (g->head + g->capacity - g->count) % g->capacity;
+    for (unsigned i = 0; i < g->count; ++i) {
+        muse_voice_call_audio(g->preroll + (size_t)oldest * CALL_AEC_FRAME, CALL_AEC_FRAME);
+        oldest = (oldest + 1) % g->capacity;
+    }
+    g->count = g->head = 0;
+    return true;
+}
+
+// Keep the ordinary half-duplex gate as the playback indicator and fallback.
+// A higher residual floor and sustained-speech gate apply only while playing.
+static bool clean_call_mic(muse_aec_t *aec, call_barge_gate_t *barge,
+                           const int16_t *mic, size_t frames, bool playing)
+{
+    static int16_t ref[CAPTURE_CHUNK];
+    _Static_assert(CAPTURE_CHUNK == 320, "AEC needs 20 ms at 16 kHz");
+    if (frames != CAPTURE_CHUNK || !voice_board_played_reference(ref, frames)) return false;
+    size_t n = muse_aec_feed(aec, mic, ref, frames);
+    if (!n) return true;  // Still filling a 512-sample filter frame.
+    int16_t *clean = muse_aec_output(aec);
+    if (playing) {
+        int64_t energy = 0;
+        for (size_t i = 0; i < n; ++i) energy += (int32_t)clean[i] * clean[i];
+        int64_t threshold_sq = (int64_t)CONFIG_MUSE_VOICE_AEC_BARGE_RMS * CONFIG_MUSE_VOICE_AEC_BARGE_RMS;
+        if (energy < (int64_t)n * threshold_sq) memset(clean, 0, n * sizeof(*clean));
+    }
+    return call_barge_gate_feed(barge, clean, n, playing);
+}
+#endif
+
+static bool call_cancelled(unsigned epoch) {
+    return !atomic_load(&wake_enabled) || epoch != atomic_load(&wake_epoch) ||
+           link_pairing_confirmation_required();
+}
+#else
+static bool call_cancelled(unsigned epoch) { return false; }
+#endif
+
+// A tap or local wake starts a conversation. The player drains each reply
+// while this task continues to pace capture and handle hang-up.
+static void run_call(unsigned epoch) {
     static int16_t chunk[CAPTURE_CHUNK];
     static int16_t pcm[REPLY_CHUNK];
     char text[96] = "";
@@ -271,6 +411,9 @@ static void run_call(void) {
     muse_vc_gate_init(&gate, duplex, CALL_TAIL_US);
     bool live = false, hung_up = false, ended = false;
     int64_t give_up = 0;
+#if GOOUUU_CALL_AEC
+    call_barge_gate_t barge = {0};
+#endif
     voice_player_stop();
     led_status_set_level(0);
     led_status_set_voice(LED_VOICE_THINKING);
@@ -278,6 +421,23 @@ static void run_call(void) {
         fail("microphone unavailable");
         return;
     }
+    if (call_cancelled(epoch)) {
+        voice_board_mic_stop();
+        return;
+    }
+#if GOOUUU_CALL_AEC
+    muse_aec_t *aec = atomic_load(&duplex_requested) ? muse_aec_start() : NULL;
+    atomic_store(&aec_running, aec != NULL);
+    if (aec) {
+        duplex = true;
+        if (atomic_load(&aec_seed_ready)) muse_aec_seed_delay(aec, atomic_load(&aec_seed_ms));
+        if (!call_barge_gate_init(&barge)) {
+            ESP_LOGW(TAG, "barge-in preroll unavailable; using AEC without speech hold");
+        }
+    } else if (atomic_load(&duplex_requested)) {
+        ESP_LOGW(TAG, "AEC unavailable, using half duplex");
+    }
+#endif
     voice_player_begin();
     muse_voice_call_start();
     ESP_LOGI(TAG, "call: started (%s duplex)", duplex ? "full" : "half");
@@ -287,16 +447,29 @@ static void run_call(void) {
         int64_t now = esp_timer_get_time();
         // The mute switch is read after the capture and before anything is
         // handed on: a chunk captured while the switch went on is dropped.
-        bool muted = voice_board_muted();
-        if (got && !muted && live && !hung_up && muse_vc_gate_mic_open(&gate, now)) {
-            muse_voice_call_audio(chunk, got);
-            led_status_set_level(peak / 12000.0f);
+        bool muted = call_cancelled(epoch) || voice_board_muted();
+        if (got && !muted && live && !hung_up) {
+            bool open = muse_vc_gate_mic_open(&gate, now);
+#if GOOUUU_CALL_AEC
+            bool playing = muse_vc_gate_playback_active(&gate, now);
+            if (aec && (!atomic_load(&duplex_requested) || !clean_call_mic(aec, &barge, chunk, got, playing))) {
+                ESP_LOGW(TAG, "call: switching to half duplex (AEC disabled or reference lost)");
+                muse_aec_stop(aec);
+                aec = NULL;
+                atomic_store(&aec_running, false);
+            }
+            if (!aec && open) muse_voice_call_audio(chunk, got);
+#else
+            if (open) muse_voice_call_audio(chunk, got);
+#endif
+            if (open) led_status_set_level(peak / 12000.0f);
         }
         muse_voice_call_ev_t ev;
         while (!ended && (ev = muse_voice_call_event(text, sizeof(text))) != MUSE_VOICE_CALL_EV_NONE) {
             switch (ev) {
             case MUSE_VOICE_CALL_EV_READY:
                 live = true;
+                ESP_LOGI(TAG, "call: ready");
                 led_status_set_voice(LED_VOICE_LISTENING);
                 break;
             case MUSE_VOICE_CALL_EV_ENDED:
@@ -346,15 +519,24 @@ static void run_call(void) {
         }
     }
     voice_board_mic_stop();
+#if GOOUUU_CALL_AEC
+    call_barge_gate_stop(&barge);
+    atomic_store(&aec_running, false);
+    if (aec && muse_aec_alignment_ready(aec)) {
+        atomic_store(&aec_seed_ms, muse_aec_delay_ms(aec));
+        atomic_store(&aec_seed_ready, true);
+    }
+    muse_aec_stop(aec);
+#endif
     led_status_set_level(0);
     if (ended && !hung_up) {
         // Muse ended it (a goodbye, say): let what it already said finish.
         bool flushed;
         size_t n;
-        while ((n = muse_voice_call_read(pcm, REPLY_CHUNK, &flushed)) > 0) voice_player_write(pcm, n);
+        while (!call_cancelled(epoch) && (n = muse_voice_call_read(pcm, REPLY_CHUNK, &flushed)) > 0) voice_player_write(pcm, n);
         voice_player_end();
         while (!voice_player_wait(0)) {
-            if (pressed_again(pdMS_TO_TICKS(40))) break;
+            if (call_cancelled(epoch) || pressed_again(pdMS_TO_TICKS(40))) break;
         }
     }
     voice_player_stop();
@@ -520,7 +702,7 @@ static bool wifi_turn(void) {
 #if CONFIG_MUSE_REALTIME_VOICE
         // A tap: a call, beside holding for a note.
         if (muse_voice_call_ready()) {
-            run_call();
+            run_call(0);
             return false;
         }
 #endif
@@ -555,7 +737,13 @@ static bool run_turn(void) {
 
 // Runs on the button task. Claims the press only when a turn can run, so the
 // button keeps its setup role otherwise.
-static bool on_press(bool pressed) {
+static bool __attribute__((unused)) on_press(bool pressed) {
+#if CONFIG_HOMEHUB_VOICE_BOARD_GOOUUU
+    // BOOT can only end a call. Leave pairing and idle presses to setup.
+    if (!atomic_load(&call_active) || link_pairing_confirmation_required()) return false;
+    if (pressed) atomic_fetch_add(&wake_epoch, 1);
+    return true;
+#endif
     if (pressed) {
         if (!atomic_load(&s_ready) || voice_board_muted()) return false;
         // A pairing waiting for its confirmation takes the button (a press,
@@ -584,6 +772,134 @@ static bool on_press(bool pressed) {
     return true;
 }
 
+#if CONFIG_HOMEHUB_VOICE_BOARD_GOOUUU
+static void listen_for_muse(void) {
+    static int16_t pcm[320];
+    ww_runner_t *runner = ww_runner_create(NULL);
+    if (!runner) {
+        ESP_LOGE(TAG, "Hey Muse initialization failed");
+        return;
+    }
+    for (;;) {
+        if (!atomic_load(&wake_enabled) || link_pairing_confirmation_required() || !muse_hatch_ready()) {
+            vTaskDelay(pdMS_TO_TICKS(250));
+            continue;
+        }
+        unsigned epoch = atomic_load(&wake_epoch);
+        ww_runner_reset(runner);
+        ww_runner_set_listening(runner, true);
+        if (!ww_runner_ok(runner) || voice_board_mic_start() != ESP_OK) {
+            ESP_LOGE(TAG, "Hey Muse detector or microphone unavailable");
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            continue;
+        }
+        bool detected = false;
+        atomic_store(&wake_listening, true);
+        while (atomic_load(&wake_enabled) && epoch == atomic_load(&wake_epoch) &&
+               !link_pairing_confirmation_required() && muse_hatch_ready()) {
+            int peak;
+            if (voice_board_mic_read(pcm, 320, &peak) != 320) break;
+            if (!atomic_load(&wake_enabled) || epoch != atomic_load(&wake_epoch)) break;
+            if (ww_runner_feed(runner, pcm, 320) == WW_EVENT_WAKE) {
+                detected = true;
+                break;
+            }
+            if (!ww_runner_ok(runner)) break;
+        }
+        atomic_store(&wake_listening, false);
+        voice_board_mic_stop();
+        ww_runner_set_listening(runner, false);
+        if (!detected || call_cancelled(epoch)) {
+            vTaskDelay(pdMS_TO_TICKS(300));
+            continue;
+        }
+        if (!muse_voice_call_ready()) {
+            ESP_LOGE(TAG, "Hey Muse detected, live voice unavailable (check call initialization and Wi-Fi)");
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
+        ESP_LOGI(TAG, "Hey Muse detected, starting live conversation");
+        atomic_store(&s_wifi_turn, true);
+        atomic_store(&call_active, true);
+        run_call(epoch);
+        atomic_store(&call_active, false);
+        atomic_store(&s_wifi_turn, false);
+        led_status_set_voice(LED_VOICE_IDLE);
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
+}
+#endif
+
+#if GOOUUU_CALL_AEC
+static void goouuu_aec_boot_calibrate(void)
+{
+    enum { QUIET_CHUNKS = 5, CHIRP_FRAMES = VOICE_MIC_RATE / 4 };
+    static int16_t mic[CAPTURE_CHUNK];
+    static int16_t ref[CAPTURE_CHUNK];
+    if (voice_board_mic_start() != ESP_OK) {
+        ESP_LOGW(TAG, "AEC boot calibration skipped: microphone unavailable");
+        return;
+    }
+    int64_t energy = 0;
+    for (unsigned c = 0; c < QUIET_CHUNKS; ++c) {
+        int peak = 0;
+        if (voice_board_mic_read(mic, CAPTURE_CHUNK, &peak) != CAPTURE_CHUNK) {
+            voice_board_mic_stop();
+            ESP_LOGW(TAG, "AEC boot calibration skipped: microphone read failed");
+            return;
+        }
+        for (size_t i = 0; i < CAPTURE_CHUNK; ++i) energy += (int32_t)mic[i] * mic[i];
+    }
+    int rms = (int)sqrt((double)energy / (QUIET_CHUNKS * CAPTURE_CHUNK));
+    if (rms > 600) {
+        voice_board_mic_stop();
+        ESP_LOGI(TAG, "AEC boot calibration skipped: room is not quiet (mic RMS %d)", rms);
+        return;
+    }
+    muse_aec_t *aec = muse_aec_start();
+    int16_t *chirp = heap_caps_malloc(CHIRP_FRAMES * sizeof(*chirp), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!aec || !chirp) {
+        muse_aec_stop(aec);
+        free(chirp);
+        voice_board_mic_stop();
+        ESP_LOGW(TAG, "AEC boot calibration skipped: no calibration buffers");
+        return;
+    }
+    const float duration = (float)CHIRP_FRAMES / VOICE_MIC_RATE;
+    for (size_t i = 0; i < CHIRP_FRAMES; ++i) {
+        float t = (float)i / VOICE_MIC_RATE;
+        float phase = 6.28318530718f * (350.0f * t + 0.5f * (3500.0f - 350.0f) * t * t / duration);
+        chirp[i] = (int16_t)(2500.0f * sinf(phase));
+    }
+    voice_player_begin();
+    esp_err_t write_err = voice_player_write(chirp, CHIRP_FRAMES);
+    voice_player_end();
+    if (write_err == ESP_OK) {
+        for (unsigned c = 0; c < (CHIRP_FRAMES + CAPTURE_CHUNK - 1) / CAPTURE_CHUNK; ++c) {
+            int peak = 0;
+            if (voice_board_mic_read(mic, CAPTURE_CHUNK, &peak) != CAPTURE_CHUNK) break;
+            if (voice_board_played_reference(ref, CAPTURE_CHUNK)) {
+                (void)muse_aec_feed(aec, mic, ref, CAPTURE_CHUNK);
+            }
+        }
+        (void)voice_player_wait(1000);
+    } else {
+        voice_player_stop();
+    }
+    if (muse_aec_alignment_ready(aec)) {
+        unsigned delay = muse_aec_delay_ms(aec);
+        atomic_store(&aec_seed_ms, delay);
+        atomic_store(&aec_seed_ready, true);
+        ESP_LOGI(TAG, "AEC boot calibration seeded %u ms", delay);
+    } else {
+        ESP_LOGW(TAG, "AEC boot chirp gave no confident delay; live tracker will retry");
+    }
+    free(chirp);
+    muse_aec_stop(aec);
+    voice_board_mic_stop();
+}
+#endif
+
 static void voice_task(void *arg) {
     if (voice_board_init() != ESP_OK || voice_player_init() != ESP_OK) {
         ESP_LOGE(TAG, "audio hardware unavailable; voice chat disabled");
@@ -591,7 +907,15 @@ static void voice_task(void *arg) {
         return;
     }
     voice_board_set_volume(atomic_load(&s_volume));
+#if GOOUUU_CALL_AEC
+    goouuu_aec_boot_calibrate();
+#endif
     atomic_store(&s_ready, true);
+#if CONFIG_HOMEHUB_VOICE_BOARD_GOOUUU
+    listen_for_muse();
+    vTaskSuspend(NULL);
+    return;
+#endif
     if (xTaskCreate(dial_task, "dial", 3072, NULL, 3, NULL) != pdPASS) {
         ESP_LOGW(TAG, "no memory for the dial");
     }
@@ -615,6 +939,10 @@ static void voice_task(void *arg) {
 }
 
 void voice_init(void) {
+#if CONFIG_HOMEHUB_VOICE_BOARD_GOOUUU
+    char opt_in[4] = {0};
+    atomic_store(&wake_enabled, config_get_str("hey_muse", opt_in, sizeof(opt_in)) && !strcmp(opt_in, "1"));
+#endif
     s_events = xQueueCreate(8, sizeof(voice_evt_t));
     if (!s_events) {
         ESP_LOGE(TAG, "no memory for voice chat");
@@ -625,7 +953,12 @@ void voice_init(void) {
     muse_hatch_start();
     // The stack is in PSRAM, so the task must not touch flash (NVS): pairing
     // needs an 8 KB internal block for its TLS task.
-    if (xTaskCreateWithCaps(voice_task, "voice", 4096 + MG_VOICE_ENCODER_STACK, NULL, 4, NULL, MALLOC_CAP_SPIRAM) != pdPASS) {
+    const size_t stack = 4096 + MG_VOICE_ENCODER_STACK
+#if CONFIG_HOMEHUB_VOICE_BOARD_GOOUUU
+        + 12288  // ExecuTorch inference and the speech frontend
+#endif
+        ;
+    if (xTaskCreateWithCaps(voice_task, "voice", stack, NULL, 4, NULL, MALLOC_CAP_SPIRAM) != pdPASS) {
         ESP_LOGE(TAG, "failed to start voice chat");
         return;
     }
@@ -637,6 +970,33 @@ void voice_init(void) {
 // the stored volume; vol? reads both. Answered as on the Muse boards
 // (muse_vol_word.h). A reboot comes back at the stored volume.
 bool voice_volume_word(const char *line) {
+#if GOOUUU_CALL_AEC
+    if (!strcmp(line, "duplex.on") || !strcmp(line, "duplex.off") || !strcmp(line, "duplex?")) {
+        if (strcmp(line, "duplex?")) atomic_store(&duplex_requested, !strcmp(line, "duplex.on"));
+        printf("@duplex requested=%d active=%d\n", atomic_load(&duplex_requested), atomic_load(&aec_running));
+        fflush(stdout);
+        return true;
+    }
+#endif
+#if CONFIG_HOMEHUB_VOICE_BOARD_GOOUUU
+    if (!strcmp(line, "wake.on") || !strcmp(line, "wake.off") || !strcmp(line, "wake?")) {
+        if (strcmp(line, "wake?") && (!strcmp(line, "wake.off") || !atomic_load(&wake_enabled))) {
+            bool on = !strcmp(line, "wake.on");
+            if (!on) atomic_store(&wake_enabled, false);
+            atomic_fetch_add(&wake_epoch, 1);
+            if (!config_set_str("hey_muse", on ? "1" : "0")) {
+                printf("@wake save failed\n");
+                fflush(stdout);
+                return true;
+            }
+            atomic_store(&wake_enabled, on);
+        }
+        printf("@wake enabled=%d listening=%d call=%d\n", atomic_load(&wake_enabled),
+               atomic_load(&wake_listening), atomic_load(&call_active));
+        fflush(stdout);
+        return true;
+    }
+#endif
     int pct = 0;
     muse_vol_word_t w = muse_vol_word(line, &pct);
     if (w == MUSE_VOL_WORD_NONE) return false;

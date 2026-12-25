@@ -1,0 +1,62 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# 30-pin classic ESP32 DevKit: ESP32-D0WD-V3 rev 3.1, 4 MB flash (read by
+# esptool), CP210x USB-UART, no PSRAM (WROOM-class module). Loaded last, after
+# sdkconfig.defaults.
+CONFIG_IDF_TARGET="esp32"
+CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-esp32-devkit"
+CONFIG_MUSE_DEVICE_MODEL_NAME="ESP32 DevKit (ESP32-D0WD-V3)"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# The onboard single-colour indicator is not driven by this profile: the SDK
+# has RGB status backends, but no plain GPIO LED backend yet.
+CONFIG_HOMEHUB_LED_BACKEND_NONE=y
+# BOOT button, active low (classic ESP32 GPIO0).
+CONFIG_HOMEHUB_BUTTON_GPIO=0
+
+# 4 MB flash; one factory app slot, no OTA.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_cyd_4mb.csv"
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+CONFIG_HOMEHUB_OTA_ENABLED=n
+
+# Signed apps without Secure Boot use the Secure Boot V2 (RSA) scheme, which
+# the ESP32 supports from chip revision 3.0 (ESP32-D0WD-V3).
+CONFIG_ESP32_REV_MIN_3=y
+
+# No PSRAM. Keep mbedtls buffers internal and disable the tunnel.
+CONFIG_SPIRAM=n
+CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=n
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
+CONFIG_HOMEHUB_TUNNEL=n
+
+# BLE only; release classic Bluetooth controller memory.
+CONFIG_BTDM_CTRL_MODE_BLE_ONLY=y
+CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=n
+CONFIG_BTDM_CTRL_MODE_BTDM=n
+
+# Fit the classic ESP32's internal RAM and IRAM limits.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_RX_BA_WIN=16
+CONFIG_ESP_WIFI_TX_BA_WIN=16
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=16
+CONFIG_LWIP_IRAM_OPTIMIZATION=n
+CONFIG_LWIP_EXTRA_IRAM_OPTIMIZATION=n
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n

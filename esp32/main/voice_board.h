@@ -57,5 +57,10 @@ bool voice_board_muted(void);
 // it plays. False when it didn't say, or the board can't tell.
 bool voice_board_echo_cancelled(void);
 
+#if CONFIG_HOMEHUB_VOICE_BOARD_GOOUUU && CONFIG_MUSE_VOICE_SOFTWARE_AEC
+// Voice task only. Snapshot one 20 ms mono reference immediately after capture.
+bool voice_board_played_reference(int16_t *pcm, size_t frames);
+#endif
+
 // Dial detents since the last call: positive clockwise, zero without a dial.
 int voice_board_dial_steps(void);

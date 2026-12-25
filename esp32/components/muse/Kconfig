@@ -915,6 +915,7 @@ if MUSE_REALTIME_VOICE
 
     config MUSE_REALTIME_VOICE_GREETING
         bool "Muse says hello when a call starts"
+        default y if HOMEHUB_VOICE_BOARD_GOOUUU
         default n
 
     config MUSE_REALTIME_VOICE_AEC_DUPLEX
@@ -929,8 +930,10 @@ if MUSE_REALTIME_VOICE
 
     config MUSE_VOICE_SOFTWARE_AEC
         bool "Software echo cancellation for hands-free voice interruption"
-        depends on IDF_TARGET_ESP32S3 && MUSE_ENABLED && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
-        select MUSE_STATIC_BUFFERS_IN_PSRAM
+        depends on IDF_TARGET_ESP32S3 && SPIRAM
+        depends on HOMEHUB_VOICE_BOARD_GOOUUU || (MUSE_ENABLED && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)
+        select MUSE_STATIC_BUFFERS_IN_PSRAM if MUSE_ENABLED
+        default y if HOMEHUB_VOICE_BOARD_GOOUUU
         default n
         help
             Use Espressif's full-duplex echo canceller to keep the mic
@@ -941,7 +944,9 @@ if MUSE_REALTIME_VOICE
     config MUSE_VOICE_AEC_REF_DELAY_CHUNKS
         int "Speaker-to-mic reference delay in 20 ms chunks"
         depends on MUSE_VOICE_SOFTWARE_AEC
+        range 0 5 if HOMEHUB_VOICE_BOARD_GOOUUU
         range 1 10
+        default 0 if HOMEHUB_VOICE_BOARD_GOOUUU
         default 2
         help
             Set per board after measuring the delay between a speaker write
@@ -949,6 +954,35 @@ if MUSE_REALTIME_VOICE
             about 50 ms, so two chunks place the reference within the AEC
             filter's remaining adjustment range. Other boards need a bench
             measurement before enabling this feature.
+
+    config MUSE_VOICE_AEC_AUTO_ALIGN
+        bool "Track speaker-to-mic delay automatically"
+        depends on HOMEHUB_VOICE_BOARD_GOOUUU && MUSE_VOICE_SOFTWARE_AEC
+        default y
+        help
+            Estimate the playback echo delay from the speaker DMA reference
+            and microphone audio during playback. Weak estimates are ignored;
+            accepted delay changes are slewed except for large desync jumps.
+
+    config MUSE_VOICE_AEC_BARGE_RMS
+        int "Minimum cleaned mic RMS while speaker is active"
+        depends on HOMEHUB_VOICE_BOARD_GOOUUU && MUSE_VOICE_SOFTWARE_AEC
+        range 80 2048
+        default 200
+        help
+            Residual echo below this PCM16 RMS level is suppressed while
+            Muse is playing. Higher values reject more echo but may reject
+            quiet speech. The gate is bypassed while the speaker is idle.
+
+    config MUSE_VOICE_AEC_BARGE_HOLD_MS
+        int "Sustained speech required to barge in (ms)"
+        depends on HOMEHUB_VOICE_BOARD_GOOUUU && MUSE_VOICE_SOFTWARE_AEC
+        range 100 500
+        default 200
+        help
+            Require this much consecutive cleaned speech above the playback
+            RMS threshold before uploading it during playback. A short
+            preroll is kept so the start of the phrase is not clipped.
 
 endif
 

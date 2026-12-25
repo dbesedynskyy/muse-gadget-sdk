@@ -63,6 +63,7 @@ if(CONFIG_GADGET_SDK_TOKEN_CONSOLE)
 endif()
 
 set(GADGET_REQUIRES
+    muse_wakeword  # IDF collects dependencies before board selection. Empty when disabled.
     nvs_flash
     network_proxy
     muse_restart
@@ -191,7 +192,7 @@ if(CONFIG_HOMEHUB_LED_BACKEND_CYD_ILI9341)
     list(APPEND GADGET_REQUIRES esp_lcd_ili9341)
 endif()
 
-if(CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_S3_ST7796)
+if(CONFIG_HOMEHUB_LED_BACKEND_WAVESHARE_S3_ST7796 OR CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796)
     list(APPEND GADGET_REQUIRES esp_lcd_st7796)
 endif()
 

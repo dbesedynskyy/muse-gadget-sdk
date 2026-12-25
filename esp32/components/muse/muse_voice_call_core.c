@@ -919,6 +919,11 @@ bool muse_vc_gate_mic_open(const muse_vc_gate_t *g, int64_t now_us)
     return g->full_duplex || now_us >= g->audible_until_us;
 }
 
+bool muse_vc_gate_playback_active(const muse_vc_gate_t *g, int64_t now_us)
+{
+    return now_us < g->audible_until_us;
+}
+
 /* ---- Lifecycle ---- */
 
 void muse_vc_call_init(muse_vc_call_t *c, const muse_vc_limits_t *limits, muse_vc_turns_t *turns)
@@ -1766,17 +1771,23 @@ uint32_t muse_vc_call_poll(muse_vc_call_t *c, int64_t now_us)
     }
 }
 
-bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap)
+bool muse_vc_admission(const char *call_id, const char *device_id, const char *thread_id, bool greeting, bool screen,
+                       char *out, size_t cap)
 {
     char id[MUSE_VC_CALL_ID_MAX * 6];
     char dev[MUSE_VC_ID_MAX * 6];
-    if (!muse_vc_json_escape(call_id, id, sizeof(id)) || !muse_vc_json_escape(device_id ? device_id : "", dev, sizeof(dev))) {
+    char thread[MUSE_VC_ID_MAX * 6];
+    if (!muse_vc_json_escape(call_id, id, sizeof(id)) ||
+        !muse_vc_json_escape(device_id ? device_id : "", dev, sizeof(dev)) ||
+        !muse_vc_json_escape(thread_id ? thread_id : "", thread, sizeof(thread))) {
         return false;
     }
     int n = snprintf(out, cap,
                      "{\"type\":\"hatch.voice.call.start\",\"call_id\":\"%s\",\"call_media_type\":\"audio\""
-                     "%s%s%s,\"proactive_greeting_enabled\":%s%s}\n",
-                     id, dev[0] ? ",\"device_id\":\"" : "", dev, dev[0] ? "\"" : "", greeting ? "true" : "false",
+                     "%s%s%s%s%s%s,\"proactive_greeting_enabled\":%s%s}\n",
+                     id, dev[0] ? ",\"device_id\":\"" : "", dev, dev[0] ? "\"" : "",
+                     thread[0] ? ",\"thread_id\":\"" : "", thread, thread[0] ? "\"" : "",
+                     greeting ? "true" : "false",
                      screen ? "" : ",\"screen\":false");
     return n > 0 && (size_t)n < cap;
 }
