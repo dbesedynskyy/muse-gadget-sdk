@@ -1,0 +1,58 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# GOOUUU ESP32-S3-CAM, assumed N16R8 version (16 MB flash, 8 MB octal PSRAM,
+# CH340 USB-UART, BOOT on GPIO0, WS2812 status LED on GPIO48). The board's
+# OV2640 DVP pin map is fixed in hardware. See devices/goouuu-esp32-s3-cam.md.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-goouuu-esp32-s3-cam"
+CONFIG_MUSE_DEVICE_MODEL_NAME="GOOUUU ESP32-S3-CAM (N16R8)"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# Board's addressable RGB status LED.
+# The LCDWiki MSP3526 screen replaces the board's status-only RGB LED path.
+CONFIG_HOMEHUB_LED_BACKEND_GOOUUU_ST7796=y
+CONFIG_HOMEHUB_LED_STRIP_GPIO=48
+CONFIG_HOMEHUB_LED_RGB_ORDER=n
+CONFIG_HOMEHUB_BUTTON_GPIO=0
+CONFIG_HOMEHUB_VOICE=y
+CONFIG_HOMEHUB_VOICE_BOARD_GOOUUU=y
+# A wake opens a hands-free session. Let Muse greet the user after admission.
+CONFIG_MUSE_REALTIME_VOICE=y
+CONFIG_MUSE_REALTIME_VOICE_GREETING=y
+CONFIG_MUSE_REALTIME_VOICE_IDLE_S=45
+CONFIG_MUSE_REALTIME_VOICE_MAX_S=900
+# Reference comes from completed I2S DMA descriptors, after the player's queue.
+CONFIG_MUSE_VOICE_SOFTWARE_AEC=y
+CONFIG_MUSE_VOICE_AEC_REF_DELAY_CHUNKS=0
+CONFIG_MUSE_VOICE_AEC_AUTO_ALIGN=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_muse.csv"
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512
+CONFIG_ET_ENABLE_LOGGING=n
+CONFIG_ET_OPTIMIZE_SIZE=n
+CONFIG_ESPNN_DELEGATE_CONSTANTS_TO_PSRAM=n
+
+# N16R8 module.
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_MODE_QUAD=n
+CONFIG_SPIRAM_SPEED_80M=y
+
+# Route firmware logs and console commands through the board's CH340 on UART0.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y

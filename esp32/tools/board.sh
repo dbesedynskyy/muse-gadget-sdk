@@ -20,6 +20,9 @@
 #
 #   devkit     ESP32-C5 DevKitC-1 (status LED, no display)
 #   ideaspark  ideaspark ESP32 with a 1.9 inch ST7789 display
+#   esp32-devkit Generic 30-pin classic ESP32 DevKit (4 MB, no PSRAM)
+#   goouuu-esp32-s3-cam
+#              GOOUUU ESP32-S3-CAM (N16R8), OV2640, microSD
 #   c3-oled-042
 #              ESP32-C3 with a 0.42 inch 72x40 OLED status screen
 #   m5stack-corematrix
@@ -36,15 +39,10 @@
 #              reSpeaker Lite with XIAO ESP32-S3 (experimental voice profile)
 #   seeed-respeaker-xvf3800
 #              reSpeaker XVF3800 with XIAO ESP32-S3 (experimental voice profile)
-#   satellite1
-#              FutureProofHomes Satellite1 (experimental voice profile)
 #   reterminal-e1001
 #              Seeed reTerminal E1001 (ESP32-S3) with a 7.5 inch e-paper
 #   reterminal-e1002
 #              Seeed reTerminal E1002 (ESP32-S3) with a 7.3 inch colour e-paper
-#   reterminal-e1002-daily
-#              The E1002 for a once-a-morning update: deep sleep outside a
-#              morning window, buttons wake it (main/daily_wake.h)
 #   reterminal-e1003
 #              Seeed reTerminal E1003 (ESP32-S3) with a 10.3 inch e-paper
 #   reterminal-sticky
@@ -68,7 +66,7 @@
 set -euo pipefail
 umask 077   # build-<board>/sdkconfig and the build hold the SDK token: private
 
-usage() { sed -n '16,67p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '16,62p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 [ $# -ge 1 ] || usage 2
 case "$1" in -h|--help) usage ;; esac
@@ -96,6 +94,23 @@ case "$BOARD" in
     # CH340 bridge. The SenseCAP Indicator's RP2040 shows up as a usbmodem, not here.
     PORTS="/dev/cu.usbserial-* /dev/cu.wchusbserial* /dev/ttyUSB*"
     ;;
+  esp32-devkit)
+    TARGET=esp32
+    DEFAULTS="$DEFAULTS;devices/sdkconfig.esp32-devkit"
+    # CP210x USB-UART bridge. Build with this helper; flash from Windows.
+    PORTS="/dev/ttyUSB*"
+    ;;
+  goouuu-esp32-s3-cam)
+    TARGET=esp32s3
+    DEFAULTS="$DEFAULTS;devices/sdkconfig.goouuu-esp32-s3-cam"
+    # Optional per-user settings such as a private voice-call thread ID.
+    LOCAL_OVERLAY="devices/sdkconfig.goouuu-esp32-s3-cam.local"
+    if [ -f "$PROJECT/$LOCAL_OVERLAY" ]; then
+      DEFAULTS="$DEFAULTS;$LOCAL_OVERLAY"
+    fi
+    # Native USB Serial/JTAG. Pass a bridge port explicitly when needed.
+    PORTS="/dev/cu.usbmodem* /dev/ttyACM*"
+    ;;
   c3-oled-042)
     TARGET=esp32c3
     DEFAULTS="$DEFAULTS;devices/sdkconfig.$BOARD"
@@ -119,11 +134,6 @@ case "$BOARD" in
     DEFAULTS="$DEFAULTS;devices/sdkconfig.$BOARD"
     PORTS="/dev/cu.usbserial-* /dev/cu.wchusbserial* /dev/ttyUSB*"
     ;;
-  reterminal-e1002-daily)
-    TARGET=esp32s3
-    DEFAULTS="$DEFAULTS;devices/sdkconfig.reterminal-e1002;devices/sdkconfig.$BOARD"
-    PORTS="/dev/cu.usbserial-* /dev/cu.wchusbserial* /dev/ttyUSB*"
-    ;;
   reterminal-sticky)
     TARGET=esp32s3
     DEFAULTS="$DEFAULTS;devices/sdkconfig.muse;devices/sdkconfig.$BOARD"
@@ -134,7 +144,7 @@ case "$BOARD" in
     DEFAULTS="$DEFAULTS;devices/sdkconfig.$BOARD"
     PORTS="/dev/cu.usbserial-* /dev/cu.wchusbserial* /dev/ttyUSB* /dev/cu.usbmodem* /dev/ttyACM*"
     ;;
-  home-assistant-voice|seeed-respeaker-lite|seeed-respeaker-xvf3800|satellite1)
+  home-assistant-voice|seeed-respeaker-lite|seeed-respeaker-xvf3800)
     TARGET=esp32s3
     DEFAULTS="$DEFAULTS;devices/sdkconfig.$BOARD"
     # The S3's own USB-Serial-JTAG, which looks like a DevKitC-1's; check
@@ -200,30 +210,9 @@ fi
 
 BUILD_DIR="$PROJECT/build-$BOARD"
 [ -d "$BUILD_DIR" ] && chmod -R go= "$BUILD_DIR"   # one made before umask 077 (or by hand): private too
-# The SDK token comes from its own file, added last (README.md, Build;
-# MUSE_SDK_TOKEN_FRAGMENT names another, empty for none). A build directory
-# keeps the token it was configured with, so one that isn't the file's is
-# dropped first: a changed or removed file is what the next build takes.
-TOKEN_FILE="${MUSE_SDK_TOKEN_FRAGMENT-$HOME/.config/muse-gadgets/sdkconfig.sdk_token}"
-case "$TOKEN_FILE" in ""|/*) ;; *) TOKEN_FILE="$PWD/$TOKEN_FILE" ;; esac
-[ -f "$TOKEN_FILE" ] || TOKEN_FILE=""
-case "$TOKEN_FILE" in *";"*) echo "error: a ';' in $TOKEN_FILE would split SDKCONFIG_DEFAULTS" >&2; exit 1 ;; esac
-[ -n "$TOKEN_FILE" ] && { DEFAULTS="$DEFAULTS;$TOKEN_FILE"; echo ">> SDK token from $TOKEN_FILE"; }
-WANT="$(grep -hm1 '^CONFIG_GADGET_SDK_TOKEN=' ${TOKEN_FILE:+"$TOKEN_FILE"} /dev/null || echo 'CONFIG_GADGET_SDK_TOKEN=""')"
-if [ -f "$BUILD_DIR/sdkconfig" ] && [ "$(grep -m1 '^CONFIG_GADGET_SDK_TOKEN=' "$BUILD_DIR/sdkconfig")" != "$WANT" ]; then
-  # (with the "# default:" mark ESP-IDF writes above a default)
-  awk '/^# default:$/ { if (h) print h; h = $0; next } /^CONFIG_GADGET_SDK_TOKEN=/ { h = ""; next }
-       { if (h) print h; h = ""; print } END { if (h) print h }' "$BUILD_DIR/sdkconfig" > "$BUILD_DIR/sdkconfig.tmp" &&
-    mv "$BUILD_DIR/sdkconfig.tmp" "$BUILD_DIR/sdkconfig"
-fi
 cd "$PROJECT"
-IDF=(idf.py -B "$BUILD_DIR" -DIDF_TARGET="$TARGET" -DSDKCONFIG="$BUILD_DIR/sdkconfig"
-  -DSDKCONFIG_DEFAULTS="$DEFAULTS" ${PORT_ARGS[@]+"${PORT_ARGS[@]}"})
-# Build output is passed through with any token masked; the monitor keeps the
-# terminal (the firmware never logs the token).
-mask() { sed -E 's/mgst_[A-Za-z0-9_-]{6,}/mgst_<masked>/g'; }
-case "$ACTION" in
-  monitor) exec "${IDF[@]}" monitor ;;
-  flash-monitor) "${IDF[@]}" flash 2>&1 | mask; exec "${IDF[@]}" monitor ;;
-  *) "${IDF[@]}" "${IDF_ACTIONS[@]}" 2>&1 | mask ;;
-esac
+exec idf.py -B "$BUILD_DIR" \
+  -DIDF_TARGET="$TARGET" \
+  -DSDKCONFIG="$BUILD_DIR/sdkconfig" \
+  -DSDKCONFIG_DEFAULTS="$DEFAULTS" \
+  ${PORT_ARGS[@]+"${PORT_ARGS[@]}"} "${IDF_ACTIONS[@]}"

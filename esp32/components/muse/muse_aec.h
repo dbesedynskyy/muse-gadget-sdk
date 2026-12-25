@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -30,4 +31,8 @@ size_t muse_aec_feed(muse_aec_t *aec, const int16_t *mic,
                      const int16_t *played, size_t played_frames);
 /* Valid until the next feed or stop. */
 int16_t *muse_aec_output(muse_aec_t *aec);
+/* Current aligned playback-reference delay, rounded down to milliseconds. */
+unsigned muse_aec_delay_ms(const muse_aec_t *aec);
+void muse_aec_seed_delay(muse_aec_t *aec, unsigned delay_ms);
+bool muse_aec_alignment_ready(const muse_aec_t *aec);
 void muse_aec_stop(muse_aec_t *aec);
